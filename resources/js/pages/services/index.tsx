@@ -18,7 +18,8 @@ import type { Action, Column } from '@/components/ReusableTable';
 import ReusableTable from '@/components/ReusableTable';
 import { Button } from '@/components/ui/button';
 import AppLayout from '@/layouts/app-layout';
-
+import { Link, usePage, router } from '@inertiajs/react';
+import Services from '@/actions/App/Http/Controllers/Services';
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface Service {
@@ -487,14 +488,15 @@ const EditServiceModal = ({
 // ─── Main Component ──────────────────────────────────────────────────────────
 
 export default function Index({ departmentId }: Props) {
-    const [services, setServices] = useState<Service[]>([]);
+    // const [services, setServices] = useState<Service[]>([]);
     const [loading, setLoading] = useState(false);
     const [filterCategory, setFilterCategory] = useState('all');
     const [selectedService, setSelectedService] = useState<Service | null>(
         null,
     );
+    const { services } = usePage().props;
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-
+    console.log(Services);
     const getServices = async () => {
         try {
             setLoading(true);
@@ -503,10 +505,10 @@ export default function Index({ departmentId }: Props) {
                 `/api/services/department/${departmentId}`,
             );
 
-            setServices(response.data.data);
+            // setServices(response.data.data);
         } catch (error) {
-            console.error('Unable to retrieve services:', error);
-            Notiflix.Notify.failure('Unable to retrieve services');
+            // console.error('Unable to retrieve services:', error);
+            // Notiflix.Notify.failure('Unable to retrieve services');
         } finally {
             setLoading(false);
         }
@@ -632,13 +634,12 @@ export default function Index({ departmentId }: Props) {
                 },
             ]}
         >
+            <PageHeader
+                icon={<Tag className="h-5 w-5" />}
+                title="Configure Services"
+                subtitle="Manage service prices and billing schemes for this department."
+            />
             <div className="h-full space-y-4 bg-blue-50 px-4 py-2">
-                <PageHeader
-                    icon={<Tag className="h-5 w-5" />}
-                    title="Configure Services"
-                    subtitle="Manage service prices and billing schemes for this department."
-                />
-
                 {/* Category filter */}
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2">
                     <label

@@ -212,25 +212,18 @@ const roleNavItems: Record<string, NavEntry[]> = {
             icon: TagIcon,
         },
         {
+            title: 'Register User',
+            href: '/user/create',
+            icon: PlusCircle,
+        },
+        {
             title: 'Reports',
             href: '/admin/reports',
             icon: BarChart3,
             children: [
                 {
-                    title: 'System Reports',
-                    href: '/admin/reports/system',
-                },
-                {
-                    title: 'Financial Reports',
-                    href: '/admin/reports/financial',
-                },
-                {
-                    title: 'Audit Reports',
-                    href: '/admin/reports/audit',
-                },
-                {
-                    title: 'Usage Analytics',
-                    href: '/admin/reports/analytics',
+                    title: 'Operations Reports',
+                    href: '/admin/reports',
                 },
             ],
         },
@@ -312,11 +305,7 @@ const roleNavItems: Record<string, NavEntry[]> = {
             icon: Stethoscope,
             badge: 'encounters',
         },
-        {
-            title: 'Add User',
-            href: '/user/create',
-            icon: PlusCircle,
-        },
+
         {
             title: 'Reports',
             href: '/reception/reports',

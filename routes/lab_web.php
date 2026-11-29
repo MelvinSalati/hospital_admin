@@ -4,7 +4,7 @@
 use App\Http\Controllers\Laboratories\LaboratoryBulkStoreController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Dashboards\LaboratoryDashboardController;
-
+use Inertia\Inertia;
 use App\Http\Controllers\Laboratories\LaboratoryController;
 
 Route::prefix('/laboratory')->middleware(['auth', 'verified'])->group(function () {

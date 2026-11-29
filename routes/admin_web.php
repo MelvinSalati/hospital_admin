@@ -11,7 +11,6 @@ Route::middleware(['auth', 'verified'])->prefix('admin')->group(function () {
     Route::inertia('/approvals', 'admin/Approvals');
     Route::get('/purchase-requisitions', [AdminController::class, 'getPurchaseRequisitions'])->name('admin.purchase-requisitions');
     Route::inertia('/purchase-orders', 'admin/PurchaseOrders');
-  
     Route::inertia('settings', 'admin/Settings');
     Route::inertia('/budgets', 'admin/Budget');
     Route::inertia('/inventory', 'admin/Dashboard');
@@ -22,6 +21,9 @@ Route::middleware(['auth', 'verified'])->prefix('admin')->group(function () {
     Route::get('/departments/collections/{departmentId}', [AdminController::class, 'getDepartmentCollections']);
 });
 
+
+
+Route::get('billables/{departmentId?}', [AdminController::class, 'billables']);
 
 
 Route::middleware(['auth'])->prefix('v1/admin')->group(function () {

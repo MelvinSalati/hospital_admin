@@ -43,6 +43,7 @@ interface InvoiceItem {
     name: string;
     service_name: string;
     service_category: string;
+    category?: string;
     description?: string | null;
     quantity: number;
     price: number;
@@ -98,6 +99,10 @@ interface Payment {
     service_type: string;
     status: string;
     items?: any[];
+    // Insurance details (set when payment_method is "insurance")
+    insurance_provider_id?: number | null;
+    insurance_provider_name?: string | null;
+    policy_number?: string | null;
 }
 
 interface PaymentMethod {
@@ -495,6 +500,21 @@ export default function Payments() {
     };
 
     /**
+     * Label for the payment method on the receipt.
+     * Insurance payments show the provider, e.g. "insurance - Hollard Insurance".
+     */
+    const paymentMethodLabel = (p: Payment): string => {
+        const method = String(p.payment_method ?? '').replace(/_/g, ' ');
+        if (
+            String(p.payment_method ?? '').toLowerCase() === 'insurance' &&
+            p.insurance_provider_name
+        ) {
+            return `${method} - ${p.insurance_provider_name}`;
+        }
+        return method;
+    };
+
+    /**
      * Thermal payment receipt (80mm Epson-style, monospace).
      * Lists every item on the invoice, the total, the amount paid, the balance
      * and each payment recorded against this invoice (method, reference, date).
@@ -528,7 +548,7 @@ export default function Payments() {
                 paid: toNumber(inv.paid_amount),
                 balance: toNumber(inv.due_amount),
                 payments: invoicePayments.map((p) => ({
-                    method: String(p.payment_method ?? '').replace(/_/g, ' '),
+                    method: paymentMethodLabel(p),
                     reference: p.reference_number || undefined,
                     date: formatDate(p.payment_date),
                     amount: toNumber(p.amount),
@@ -542,7 +562,7 @@ export default function Payments() {
     if (loading) {
         return (
             <PatientLayout
-                patient={patient} // ← ADDED
+                patient={patient}
                 breadcrumbs={[
                     { title: 'Patient', href: '/' },
                     { title: 'Payments', href: '/' },
@@ -555,7 +575,7 @@ export default function Payments() {
 
     return (
         <PatientLayout
-            patient={patient} // ← ADDED (this is the fix)
+            patient={patient}
             breadcrumbs={[
                 { title: 'Patient', href: '/' },
                 { title: 'Payments', href: '/' },
@@ -585,6 +605,7 @@ export default function Payments() {
                     onSuccess={handlePaymentSuccess}
                     invoice={paymentModal.invoice}
                     patient={patient}
+                    insuranceProviders={insuranceProviders}
                 />
 
                 <InvoiceDetailsModal

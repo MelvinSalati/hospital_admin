@@ -40,7 +40,7 @@ class AdminController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(Request $request)
+       public function store(Request $request)
     {
         try {
 
@@ -61,64 +61,75 @@ class AdminController extends Controller
                 'date_of_birth' => 'required|date',
                 'gender' => 'nullable|string|max:20',
                 'address' => 'nullable|string|max:500',
-                'email' => 'nullable|email|unique:users,email',
+                'email' => 'required|email|unique:users,email',
                 'roles' => 'nullable|array',
                 'mobile_phone_number' => 'nullable|string|max:20',
+                'password' => 'required|string|min:8|confirmed',
+            ], [
+                'password.required' => 'A password is required.',
+                'password.min' => 'The password must be at least 8 characters.',
+                'password.confirmed' => 'The password confirmation does not match.',
             ]);
 
-            $role = $users['roles'];
-
-            Log::info('roles captured',[$role]);
-
-            // Validation failure
+            // Validation failure (error bag contains messages only, never the password value)
             if ($validator->fails()) {
-           response()->json([
+                Log::info('User registration validation failed', [
+                    'errors' => $validator->errors(),
+                ]);
+
+                return response()->json([
                     'status' => false,
                     'message' => 'Validation failed',
                     'errors' => $validator->errors(),
                 ], 422);
-                Log::info('array od user data',[
-                    'status' => false,
-                    'message' => 'Validation failed',
-                    'errors' => $validator->errors(),
-                ]);
             }
 
-            $userRole = is_array($role) ? implode(', ', $role) : (string)$role;
+            $role = $users['roles'] ?? [];
 
-            // Merge generated password
+            Log::info('roles captured', [$role]);
+
+            $userRole = is_array($role) ? implode(', ', $role) : (string) $role;
+
+            // Use the password entered on the Password step.
+            // It is passed under the key the service already expects.
             $data = array_merge($users, [
-                'self_gen_password' => PasswordGenerator::generate(8),
-
+                'self_gen_password' => $users['password'],
             ]);
 
+            // Never pass the raw password fields on in their original form
+            unset($data['password'], $data['password_confirmation']);
 
             // Call service
             $response = $this->userService->create($data);
 
-            $email = [
-                "email"  => $users['email'],
-                'self_gen_password' => $data['self_gen_password'],
-                'name' => $users['first_name'],
-                'role' => $userRole,
-                'department_id' => $request->department_id
-            ];
+            /**
+             * Password email: disabled for now
+             */
+            // SendPasswordEmailJob::dispatch([
+            //     'email' => $users['email'],
+            //     'self_gen_password' => $data['self_gen_password'],
+            //     'name' => $users['first_name'],
+            //     'role' => $userRole,
+            //     'department_id' => $request->department_id,
+            // ]);
 
-             /**
-              * EMail verification
-              */
+            // The admin set the password, so the SMS does not include it
+            $message = "Dear {$users['first_name']},\n\nYour account has been created successfully.\n\nEmail: {$users['email']}\nRole: {$userRole}\n\nPlease use the password given to you by the administrator and change it after your first login.\n\nThank you.";
 
-            SendPasswordEmailJob::dispatch($email);
+            $phoneNumber = $users['mobile_phone_number'] ?? null;
 
-
-            $message   =  "Dear {$users['first_name']},\n\nYour account has been created successfully.\n\nHere are your login credentials:\nEmail: {$users['email']}\nPassword: {$data['self_gen_password']}\nRole: {$userRole}\n\nPlease log in and change your password immediately for security reasons.\n\nThank you.";
-            $phoneNumber = $users['mobile_phone_number'];
-            dispatch(new SendUserRegistrationJob($message, $phoneNumber));
+            if ($phoneNumber) {
+                dispatch(new SendUserRegistrationJob($message, $phoneNumber));
+            }
 
             return $response;
 
         } catch (\Illuminate\Database\QueryException $e) {
-           return response()->json([
+            Log::error('Database error during user creation', [
+                'error' => $e->getMessage()
+            ]);
+
+            return response()->json([
                 'status' => false,
                 'message' => 'Database error occurred',
                 'error' => config('app.debug') ? $e->getMessage() : null
@@ -136,7 +147,6 @@ class AdminController extends Controller
             ], 500);
         }
     }
-
     /**
      * Display the specified resource.
      */

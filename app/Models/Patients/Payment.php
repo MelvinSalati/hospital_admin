@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use App\Models\User;
 use App\Models\Patients\Invoice;
+use App\Models\Schemes\Provider as InsuranceProvider;
 
 class Payment extends Model
 {
@@ -28,7 +29,15 @@ class Payment extends Model
         'transaction_reference',
         'payment_confirmed',
         'notes',
-        'receipt_number'
+        'receipt_number',
+        'received_by',
+
+        // Insurance details
+        'insurance_provider_id',
+        'insurance_provider_name',
+        'policy_number',
+        'authorization_code',
+        'claim_notes',
     ];
 
     protected $casts = [
@@ -56,6 +65,14 @@ class Payment extends Model
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class, 'invoice_id');
+    }
+
+    /**
+     * Get the insurance provider (only set for insurance payments)
+     */
+    public function insuranceProvider(): BelongsTo
+    {
+        return $this->belongsTo(InsuranceProvider::class, 'insurance_provider_id');
     }
 
     /**
@@ -124,5 +141,13 @@ class Payment extends Model
     public function scopeMobileMoney($query)
     {
         return $query->where('payment_method', 'mobile_money');
+    }
+
+    /**
+     * Scope for insurance payments
+     */
+    public function scopeInsurance($query)
+    {
+        return $query->where('payment_method', 'insurance');
     }
 }

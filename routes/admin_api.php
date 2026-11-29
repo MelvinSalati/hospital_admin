@@ -23,4 +23,5 @@ Route::prefix('v1/admin')->group(function () {
     Route::post('/purchase-requisition/{id}/approve', [AdminController::class, 'approveRequisition']);
     Route::post('/purchase-requisition/{id}/reject', [AdminController::class, 'rejectRequisition']);
     Route::post('/purchase-order/{id}/release-funds', [AdminController::class, 'releaseFunds']);
+    Route::post('reports/generate',[AdminController::class, 'generateCollectionsReport']);
 });

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SendUserRegistrationJob; // adjust the namespace if your job lives elsewhere
 use App\Models\Budgets\BudgetAllocation;
 use App\Models\Budgets\BudgetTransaction;
 use App\Models\BulkStores\PurchaseRequisition;
@@ -19,9 +20,11 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use App\Models\Services\Service;
 use Inertia\Inertia;
 
 class AdminController extends Controller
@@ -444,7 +447,8 @@ class AdminController extends Controller
      * Props match resources/js/pages/.../Collections.tsx:
      *   department  { id, name }
      *   collections [{ id, collected_at, patient_name, token, invoice_number, service,
-     *                  scheme_type (1 cash | 2 insurance), payment_method, amount, received_by }]
+     *                  scheme_type (1 cash | 2 insurance), payment_method, insurance_provider,
+     *                  amount, received_by }]
      *   services    [{ id, service_name, times_paid, total_collected }]
      *   filters     { from, to }
      */
@@ -518,8 +522,13 @@ class AdminController extends Controller
             jt.service_id,
             s.service_name,
             s.department_id,
+            d.name AS department_name,
 
             p.payment_method,
+            p.insurance_provider_id,
+            p.insurance_provider_name,
+            p.policy_number,
+            p.authorization_code,
             p.paid_amount,
             p.payment_date AS paid_at,
             p.created_at,
@@ -543,6 +552,9 @@ class AdminController extends Controller
         INNER JOIN services s
             ON s.id = jt.service_id
 
+        LEFT JOIN departments d
+            ON d.id = s.department_id
+
         INNER JOIN payments p
             ON p.invoice_id = i.id
            AND p.status = 'completed'
@@ -556,25 +568,45 @@ class AdminController extends Controller
     SQL;
     }
 
-private function departmentServices(
-    int $departmentId,
-    ?string $from,
-    ?string $to
-): array {
-    $dateSql = '';
-    $bindings = ['dept' => $departmentId];
+    /**
+     * The insurer's name for a payment row.
+     * Prefers payments.insurance_provider_name; falls back to the invoice's
+     * payment scheme only when that scheme is a real name (not just "cash"/"insurance").
+     */
+    private function providerName($providerName, $scheme): string
+    {
+        $name = trim((string) $providerName);
+        if ($name !== '') {
+            return $name;
+        }
 
-    if ($from) {
-        $dateSql .= " AND DATE(COALESCE(r.paid_at, r.created_at)) >= :from_date";
-        $bindings['from_date'] = $from;
+        $scheme = trim((string) $scheme);
+        if ($scheme !== '' && !preg_match('/^(cash|insurance)$/i', $scheme)) {
+            return $scheme;
+        }
+
+        return 'Unspecified Provider';
     }
 
-    if ($to) {
-        $dateSql .= " AND DATE(COALESCE(r.paid_at, r.created_at)) <= :to_date";
-        $bindings['to_date'] = $to;
-    }
+    private function departmentServices(
+        int $departmentId,
+        ?string $from,
+        ?string $to
+    ): array {
+        $dateSql = '';
+        $bindings = ['dept' => $departmentId];
 
-    $sql = $this->resolvedServiceLinesCte() . "
+        if ($from) {
+            $dateSql .= " AND DATE(COALESCE(r.paid_at, r.created_at)) >= :from_date";
+            $bindings['from_date'] = $from;
+        }
+
+        if ($to) {
+            $dateSql .= " AND DATE(COALESCE(r.paid_at, r.created_at)) <= :to_date";
+            $bindings['to_date'] = $to;
+        }
+
+        $sql = $this->resolvedServiceLinesCte() . "
         SELECT
             s.id,
             s.service_name,
@@ -598,32 +630,30 @@ private function departmentServices(
         ORDER BY s.service_name
     ";
 
-    return collect(DB::select($sql, $bindings))
-        ->map(fn ($row) => [
-            'id' => (int) $row->id,
-            'service_name' => $row->service_name,
-            'times_paid' => (int) $row->times_paid,
-            'total_collected' => (float) $row->total_collected,
-        ])
-        ->values()
-        ->all();
-}
+        return collect(DB::select($sql, $bindings))
+            ->map(fn($row) => [
+                'id' => (int) $row->id,
+                'service_name' => $row->service_name,
+                'times_paid' => (int) $row->times_paid,
+                'total_collected' => (float) $row->total_collected,
+            ])
+            ->values()
+            ->all();
+    }
 
     private function departmentCollections(
         int $departmentId,
         ?string $from,
         ?string $to
     ): array {
+        // payments.received_by is a varchar holding the receiver's NAME (not a users.id),
+        // so it is read directly with no join.
         $hasReceivedBy = Schema::hasColumn('payments', 'received_by');
 
         $collectedAt = 'COALESCE(r.paid_at, r.created_at)';
 
-        $userJoin = $hasReceivedBy
-            ? 'LEFT JOIN users u ON u.id = p.received_by'
-            : '';
-
         $receivedBySql = $hasReceivedBy
-            ? "COALESCE(u.name, 'N/A')"
+            ? "COALESCE(NULLIF(TRIM(p.received_by), ''), 'N/A')"
             : "'N/A'";
 
         $dateSql = '';
@@ -667,6 +697,9 @@ private function departmentServices(
                 r.payment_scheme
             ) AS payment_method,
 
+            r.payment_scheme AS scheme,
+            r.insurance_provider_name AS provider_name,
+
             r.allocated_amount AS amount,
 
             {$receivedBySql} AS received_by
@@ -676,8 +709,6 @@ private function departmentServices(
         LEFT JOIN payments p
             ON p.id = r.payment_id
 
-        {$userJoin}
-
         WHERE r.department_id = :dept
 
         {$dateSql}
@@ -686,25 +717,33 @@ private function departmentServices(
     ";
 
         $data = collect(DB::select($sql, $bindings))
-            ->map(fn($row) => [
-                'id' => (int) $row->id,
-                'collected_at' => Carbon::parse($row->collected_at)
-                    ->toIso8601String(),
+            ->map(function ($row) {
+                $isInsurance = $row->payment_method === 'insurance';
 
-                'patient_name' => $row->patient_name,
-                'token' => $row->token,
-                'invoice_number' => $row->invoice_number,
-                'service' => $row->service,
+                return [
+                    'id' => (int) $row->id,
+                    'collected_at' => Carbon::parse($row->collected_at)
+                        ->toIso8601String(),
 
-                'scheme_type' => $row->payment_method === 'insurance' ? 2 : 1,
+                    'patient_name' => $row->patient_name,
+                    'token' => $row->token,
+                    'invoice_number' => $row->invoice_number,
+                    'service' => $row->service,
 
-                'payment_method' => Str::headline(
-                    (string) $row->payment_method
-                ),
+                    'scheme_type' => $isInsurance ? 2 : 1,
 
-                'amount' => (float) $row->amount,
-                'received_by' => $row->received_by,
-            ])
+                    'payment_method' => Str::headline(
+                        (string) $row->payment_method
+                    ),
+
+                    'insurance_provider' => $isInsurance
+                        ? $this->providerName($row->provider_name, $row->scheme)
+                        : null,
+
+                    'amount' => (float) $row->amount,
+                    'received_by' => $row->received_by,
+                ];
+            })
             ->values()
             ->all();
 
@@ -712,6 +751,17 @@ private function departmentServices(
 
         return $data;
     }
+
+    public function billables()
+    {
+        return Inertia::render('services/index', [
+            'services' =>  Service::all()
+        ]);
+    }
+
+    /***
+     * Routes
+     */
     public function getDepartmentCollections(Request $request, int $departmentId)
     {
         $validated = $request->validate([
@@ -736,6 +786,228 @@ private function departmentServices(
             'filters'     => ['from' => $from, 'to' => $to],
         ]);
     }
+
+    // ==================================================================
+    // ADMIN COLLECTIONS REPORT (PDF data)
+    // Separate from the Collections page above: it never calls
+    // departmentCollections(), so that page behaves exactly as before.
+    // ==================================================================
+
+    /**
+     * GET /admin/reports
+     * Renders the admin reports page with the department filter list.
+     */
+    public function reportsPage()
+    {
+        return Inertia::render('admin/reports', [
+            'departments' => DB::table('departments')
+                ->select('id', 'name')
+                ->orderBy('name')
+                ->get(),
+        ]);
+    }
+
+    /**
+     * Report-only query. Reuses resolvedServiceLinesCte().
+     *
+     * $departmentId = null  => ALL departments (admin has no department)
+     * $departmentId = int   => only that department's service lines
+     */
+    private function reportCollectionLines(
+        ?int $departmentId,
+        string $from,
+        string $to
+    ): array {
+        $collectedAt = 'COALESCE(r.paid_at, r.created_at)';
+
+        $bindings = [
+            'from_date' => $from,
+            'to_date'   => $to,
+        ];
+
+        $deptSql = '';
+        if ($departmentId !== null) {
+            $deptSql = ' AND r.department_id = :dept';
+            $bindings['dept'] = $departmentId;
+        }
+
+        $sql = $this->resolvedServiceLinesCte() . "
+        SELECT
+            r.id,
+
+            {$collectedAt} AS collected_at,
+
+            COALESCE(
+                NULLIF(
+                    TRIM(CONCAT_WS(' ', r.first_name, r.last_name)),
+                    ''
+                ),
+                'Unknown patient'
+            ) AS patient_name,
+
+            r.visit_token AS token,
+
+            COALESCE(
+                r.invoice_number,
+                CONCAT('INV-', r.invoice_id)
+            ) AS invoice_number,
+
+            r.service_name AS service,
+            r.department_name AS department,
+
+            COALESCE(
+                r.payment_method,
+                r.payment_scheme
+            ) AS payment_method,
+
+            r.payment_scheme AS scheme,
+            r.insurance_provider_name AS provider_name,
+            r.policy_number,
+            r.authorization_code,
+
+            r.allocated_amount AS amount
+
+        FROM resolved r
+
+        WHERE DATE({$collectedAt}) >= :from_date
+          AND DATE({$collectedAt}) <= :to_date
+          {$deptSql}
+
+        ORDER BY {$collectedAt} ASC, r.id ASC
+    ";
+
+        return collect(DB::select($sql, $bindings))
+            ->map(function ($row) {
+                $isInsurance = $row->payment_method === 'insurance';
+
+                return [
+                    'collected_at'   => Carbon::parse($row->collected_at)->toIso8601String(),
+                    'patient_name'   => $row->patient_name,
+                    'token'          => $row->token,
+                    'invoice_number' => $row->invoice_number,
+                    'service'        => $row->service,
+                    'department'     => $row->department ?? '',
+
+                    // same rule the collections page uses
+                    'scheme_type'    => $isInsurance ? 2 : 1,
+                    'payment_method' => Str::headline((string) $row->payment_method),
+
+                    // the insurer (from payments.insurance_provider_name)
+                    'provider'       => $isInsurance
+                        ? $this->providerName($row->provider_name, $row->scheme)
+                        : null,
+                    'policy_number'      => $isInsurance ? trim((string) $row->policy_number) : '',
+                    'authorization_code' => $isInsurance ? trim((string) $row->authorization_code) : '',
+
+                    'amount'         => (float) $row->amount,
+                ];
+            })
+            ->values()
+            ->all();
+    }
+
+    /**
+     * POST /admin/reports/generate
+     * Returns the JSON consumed by generateCollectionsReportPdf().
+     *
+     * department_id = null  => all departments in one compacted report
+     * department_id = N     => the same report limited to that department
+     */
+    public function generateCollectionsReport(Request $request)
+    {
+        $validated = $request->validate([
+            'report_type'   => ['required', 'string', 'in:collections-report'],
+            'from'          => ['required', 'date_format:Y-m-d'],
+            'to'            => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'mode'          => ['nullable', 'string', 'in:day,week,month,custom'],
+            'department_id' => ['nullable', 'integer', 'exists:departments,id'],
+        ]);
+
+        abort_if(
+            Carbon::parse($validated['from'])->diffInDays(Carbon::parse($validated['to'])) > 365,
+            422,
+            'A report can cover at most 366 days.'
+        );
+
+        $departmentId = !empty($validated['department_id'])
+            ? (int) $validated['department_id']
+            : null;
+
+        $departmentName = $departmentId !== null
+            ? DB::table('departments')->where('id', $departmentId)->value('name')
+            : 'All departments';
+
+        $rows = collect($this->reportCollectionLines(
+            $departmentId,
+            $validated['from'],
+            $validated['to']
+        ));
+
+        $cash      = $rows->where('scheme_type', 1)->values();
+        $insurance = $rows->where('scheme_type', 2)->values();
+
+        // Insurance: one group per insurer (payments.insurance_provider_name)
+        $providers = $insurance
+            ->groupBy(fn($row) => $row['provider'])
+            ->sortKeys()
+            ->map(fn($group, $provider) => $this->collectionGroup(
+                $group,
+                ['provider' => $provider]
+            ))
+            ->values()
+            ->all();
+
+        return response()->json([
+            'meta' => [
+                'hospital'        => 'Altaf Memorial Hospital',
+                'title'           => 'Collections Report',
+                'department'      => $departmentName,
+                'all_departments' => $departmentId === null,
+                'from'            => $validated['from'],
+                'to'              => $validated['to'],
+                'mode'            => $validated['mode'] ?? 'custom',
+                'generated_at'    => now()->format('d M Y, H:i'),
+                'generated_by'    => optional($request->user())->name ?? 'System',
+            ],
+            'summary' => [
+                'total_transactions' => $rows->count(),
+                'total_amount'       => (float) $rows->sum('amount'),
+                'cash_count'         => $cash->count(),
+                'cash_total'         => (float) $cash->sum('amount'),
+                'insurance_count'    => $insurance->count(),
+                'insurance_total'    => (float) $insurance->sum('amount'),
+            ],
+            'cash'      => $this->collectionGroup($cash, []),
+            'insurance' => ['providers' => $providers],
+        ]);
+    }
+
+    /**
+     * Shapes a set of rows into { ...label, count, total, transactions[] }.
+     */
+    private function collectionGroup($rows, array $label): array
+    {
+        return $label + [
+            'count'        => $rows->count(),
+            'total'        => (float) $rows->sum('amount'),
+            'transactions' => $rows->map(fn($r) => [
+                'date'               => Carbon::parse($r['collected_at'])->format('Y-m-d'),
+                'visit_token'        => $r['token'],
+                'patient'            => $r['patient_name'],
+                'invoice'            => $r['invoice_number'],
+                'service'            => $r['service'],
+                'department'         => $r['department'],
+                'payment_method'     => $r['payment_method'],
+                'policy_number'      => $r['policy_number'],
+                'authorization_code' => $r['authorization_code'],
+                'amount'             => $r['amount'],
+            ])->values()->all(),
+        ];
+    }
+
+    // ==================================================================
+    // PURCHASE ORDERS
+    // ==================================================================
 
     /**
      * Get all approved purchase requisitions (purchase orders)
@@ -1159,5 +1431,116 @@ private function departmentServices(
         Log::error("{$context}: " . $e->getMessage(), $logContext + ['trace' => $e->getTraceAsString()]);
 
         return response()->json(['success' => false, 'message' => "{$context}: " . $e->getMessage()], 500);
+    }
+
+    // ==================================================================
+    // USER REGISTRATION
+    // ==================================================================
+
+    public function store(Request $request)
+    {
+        try {
+
+            $users = $request->input('data', []);
+
+            if (!is_array($users)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid payload format',
+                    'errors' => ['data' => ['Data must be an array']]
+                ], 400);
+            }
+
+            // Validate input
+            $validator = Validator::make($users, [
+                'first_name' => 'required|string|max:255',
+                'surname' => 'required|string|max:255',
+                'date_of_birth' => 'required|date',
+                'gender' => 'nullable|string|max:20',
+                'address' => 'nullable|string|max:500',
+                'email' => 'required|email|unique:users,email',
+                'roles' => 'nullable|array',
+                'mobile_phone_number' => 'nullable|string|max:20',
+                'password' => 'required|string|min:8|confirmed',
+            ], [
+                'password.required' => 'A password is required.',
+                'password.min' => 'The password must be at least 8 characters.',
+                'password.confirmed' => 'The password confirmation does not match.',
+            ]);
+
+            // Validation failure (error bag contains messages only, never the password value)
+            if ($validator->fails()) {
+                Log::info('User registration validation failed', [
+                    'errors' => $validator->errors(),
+                ]);
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Validation failed',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+
+            $role = $users['roles'] ?? [];
+
+            Log::info('roles captured', [$role]);
+
+            $userRole = is_array($role) ? implode(', ', $role) : (string) $role;
+
+            // Use the password entered on the Password step.
+            // It is passed under the key the service already expects.
+            $data = array_merge($users, [
+                'self_gen_password' => $users['password'],
+            ]);
+
+            // Never pass the raw password fields on in their original form
+            unset($data['password'], $data['password_confirmation']);
+
+            // Call service
+            $response = $this->userService->create($data);
+
+            /**
+             * Password email: disabled for now
+             */
+            // SendPasswordEmailJob::dispatch([
+            //     'email' => $users['email'],
+            //     'self_gen_password' => $data['self_gen_password'],
+            //     'name' => $users['first_name'],
+            //     'role' => $userRole,
+            //     'department_id' => $request->department_id,
+            // ]);
+
+            // The admin set the password, so the SMS does not include it
+            $message = "Dear {$users['first_name']},\n\nYour account has been created successfully.\n\nEmail: {$users['email']}\nRole: {$userRole}\n\nPlease use the password given to you by the administrator and change it after your first login.\n\nThank you.";
+
+            $phoneNumber = $users['mobile_phone_number'] ?? null;
+
+            if ($phoneNumber) {
+                dispatch(new SendUserRegistrationJob($message, $phoneNumber));
+            }
+
+            return $response;
+        } catch (\Illuminate\Database\QueryException $e) {
+            Log::error('Database error during user creation', [
+                'error' => $e->getMessage()
+            ]);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Database error occurred',
+                'error' => config('app.debug') ? $e->getMessage() : null
+            ], 500);
+        } catch (\Exception $e) {
+            // General errors
+            Log::error('Unexpected error during user creation', [
+                'error' => $e->getMessage()
+            ]);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Something went wrong',
+                'error' => config('app.debug') ? $e->getMessage() : null
+            ], 500);
+        }
     }
 }

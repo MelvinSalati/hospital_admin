@@ -6,6 +6,9 @@ import {
     Check,
     ChevronLeft,
     ChevronRight,
+    Eye,
+    EyeOff,
+    KeyRound,
     Loader2,
     Phone,
     Save,
@@ -32,6 +35,8 @@ import RolesTab from './components/tabs/RolesTab';
 // TYPES & CONFIG
 // ============================================
 
+const MIN_PASSWORD_LENGTH = 8;
+
 interface RegisterFormData {
     first_name: string;
     surname: string;
@@ -40,6 +45,8 @@ interface RegisterFormData {
     address: string;
     mobile_phone_number: string;
     email: string;
+    password: string;
+    password_confirmation: string;
     profession_id: string;
     certificates: File[];
     diplomas: File[];
@@ -51,7 +58,7 @@ interface RegisterFormData {
     department_id: number | string;
 }
 
-type TabId = 'demographics' | 'contact' | 'roles' | 'departments';
+type TabId = 'demographics' | 'contact' | 'password' | 'roles' | 'departments';
 
 interface TabConfig {
     id: TabId;
@@ -77,18 +84,25 @@ const tabs: TabConfig[] = [
         step: 2,
     },
     {
+        id: 'password',
+        label: 'Password',
+        description: 'Set the login password',
+        icon: KeyRound,
+        step: 3,
+    },
+    {
         id: 'roles',
         label: 'Roles & Access',
         description: 'Permissions for this user',
         icon: Shield,
-        step: 3,
+        step: 4,
     },
     {
         id: 'departments',
         label: 'Departments',
         description: 'Where the user will work',
         icon: Users,
-        step: 4,
+        step: 5,
     },
 ];
 
@@ -100,6 +114,8 @@ const defaultFormValues: RegisterFormData = {
     address: '',
     mobile_phone_number: '',
     email: '',
+    password: '',
+    password_confirmation: '',
     profession_id: '',
     certificates: [],
     diplomas: [],
@@ -315,6 +331,137 @@ const StepItem: React.FC<{
     );
 };
 
+/** Small row used in the password requirements checklist. */
+const Requirement: React.FC<{ met: boolean; label: string }> = ({
+    met,
+    label,
+}) => (
+    <li
+        className={`flex items-center gap-2 text-xs ${
+            met ? 'text-emerald-600' : 'text-gray-500'
+        }`}
+    >
+        <span
+            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                met
+                    ? 'border-emerald-200 bg-emerald-100'
+                    : 'border-gray-200 bg-white'
+            }`}
+        >
+            {met && <Check className="h-3 w-3" />}
+        </span>
+        {label}
+    </li>
+);
+
+/** Dedicated Password step: password + confirmation with show/hide toggle. */
+const PasswordTab: React.FC<{
+    password: string;
+    confirmation: string;
+    onPasswordChange: (value: string) => void;
+    onConfirmationChange: (value: string) => void;
+    serverError?: string;
+    disabled?: boolean;
+}> = ({
+    password,
+    confirmation,
+    onPasswordChange,
+    onConfirmationChange,
+    serverError,
+    disabled,
+}) => {
+    const [show, setShow] = useState(false);
+
+    const lengthOk = password.length >= MIN_PASSWORD_LENGTH;
+    const tooShort = password.length > 0 && !lengthOk;
+    const matches = confirmation.length > 0 && password === confirmation;
+    const mismatch = confirmation.length > 0 && password !== confirmation;
+
+    const inputClass = (invalid: boolean) =>
+        `w-full rounded-lg border bg-white px-3 py-2.5 pr-10 text-sm text-gray-900 placeholder:text-gray-400 focus:ring-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+            invalid
+                ? 'border-red-300 focus:ring-red-200'
+                : 'border-gray-200 focus:border-blue-500 focus:ring-blue-100'
+        }`;
+
+    return (
+        <div className="max-w-xl space-y-5">
+            <div>
+                <label
+                    htmlFor="password"
+                    className="mb-1.5 block text-sm font-medium text-gray-700"
+                >
+                    Password <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                    <input
+                        id="password"
+                        type={show ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => onPasswordChange(e.target.value)}
+                        placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                        autoComplete="new-password"
+                        disabled={disabled}
+                        className={inputClass(tooShort || Boolean(serverError))}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => setShow((s) => !s)}
+                        aria-label={show ? 'Hide password' : 'Show password'}
+                        className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-gray-400 hover:text-gray-600"
+                    >
+                        {show ? (
+                            <EyeOff className="h-4 w-4" />
+                        ) : (
+                            <Eye className="h-4 w-4" />
+                        )}
+                    </button>
+                </div>
+                {serverError && (
+                    <p className="mt-1 text-xs text-red-600">{serverError}</p>
+                )}
+            </div>
+
+            <div>
+                <label
+                    htmlFor="password_confirmation"
+                    className="mb-1.5 block text-sm font-medium text-gray-700"
+                >
+                    Confirm password <span className="text-red-500">*</span>
+                </label>
+                <input
+                    id="password_confirmation"
+                    type={show ? 'text' : 'password'}
+                    value={confirmation}
+                    onChange={(e) => onConfirmationChange(e.target.value)}
+                    placeholder="Re-enter password"
+                    autoComplete="new-password"
+                    disabled={disabled}
+                    className={inputClass(mismatch)}
+                />
+                {mismatch && (
+                    <p className="mt-1 text-xs text-red-600">
+                        Passwords do not match.
+                    </p>
+                )}
+            </div>
+
+            <ul className="space-y-1.5 rounded-lg border border-gray-100 bg-gray-50 p-4">
+                <Requirement
+                    met={lengthOk}
+                    label={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                />
+                <Requirement met={matches} label="Both passwords match" />
+            </ul>
+
+            <p className="text-xs text-gray-500">
+                Share this password with the user securely. They should change
+                it after their first login.
+            </p>
+        </div>
+    );
+};
+
 // ============================================
 // MAIN REGISTER COMPONENT
 // ============================================
@@ -327,7 +474,7 @@ export default function Register() {
     );
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    const { data, setData, processing, errors, clearErrors, reset } =
+    const { data, setData, processing, errors, clearErrors, setError, reset } =
         useForm<RegisterFormData>(defaultFormValues);
 
     // Reset form to default values and reset all states
@@ -340,7 +487,7 @@ export default function Register() {
         setIsSubmitting(false);
     };
 
-    // Validate a tab's required fields (rules unchanged)
+    // Validate a tab's required fields
     const validateTab = (tabId: string): boolean => {
         let isValid = true;
 
@@ -358,6 +505,15 @@ export default function Register() {
 
             case 'contact':
                 if (!data.mobile_phone_number || !data.email) {
+                    isValid = false;
+                }
+                break;
+
+            case 'password':
+                if (
+                    data.password.length < MIN_PASSWORD_LENGTH ||
+                    data.password !== data.password_confirmation
+                ) {
                     isValid = false;
                 }
                 break;
@@ -398,7 +554,12 @@ export default function Register() {
 
     const handleSubmit = async () => {
         // Final validation of every required step; jump to the first one that fails
-        const requiredTabs: TabId[] = ['demographics', 'contact', 'roles'];
+        const requiredTabs: TabId[] = [
+            'demographics',
+            'contact',
+            'password',
+            'roles',
+        ];
         const results = requiredTabs.map((id) => ({
             id,
             valid: validateTab(id),
@@ -434,7 +595,18 @@ export default function Register() {
                 }
                 setIsSubmitting(false);
             }
-        } catch (error) {
+        } catch (error: any) {
+            // If the server rejected the password, send the user back to that step
+            const serverErrors = error?.response?.data?.errors;
+            if (error?.response?.status === 422 && serverErrors?.password) {
+                const message = Array.isArray(serverErrors.password)
+                    ? serverErrors.password[0]
+                    : serverErrors.password;
+                setError('password', message);
+                setTabErrors((prev) => ({ ...prev, password: true }));
+                setActiveTab('password');
+            }
+
             // Handle HTTP errors with detailed messages
             handleHttpError(error);
             setIsSubmitting(false);
@@ -591,6 +763,20 @@ export default function Register() {
                                     data={data}
                                     setData={setData}
                                     errors={errors}
+                                />
+                            )}
+                            {activeTab === 'password' && (
+                                <PasswordTab
+                                    password={data.password}
+                                    confirmation={data.password_confirmation}
+                                    onPasswordChange={(value) =>
+                                        setData('password', value)
+                                    }
+                                    onConfirmationChange={(value) =>
+                                        setData('password_confirmation', value)
+                                    }
+                                    serverError={errors.password}
+                                    disabled={isSubmitting}
                                 />
                             )}
                             {activeTab === 'roles' && (

@@ -11,7 +11,8 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use App\Models\Schemes\Provider AS InsuranceProvider;
+use Illuminate\Validation\Rule;
+use App\Models\Schemes\Provider as InsuranceProvider;
 use Inertia\Inertia;
 use Carbon\Carbon;
 
@@ -29,7 +30,7 @@ class PaymentsController extends Controller
         $invoices = Invoice::where('patient_id', $patientId)->get();
 
         // Get payment history with items
-        $payments = Payment::with(['items', 'invoice'])
+        $payments = Payment::with(['items', 'invoice', 'patient'])
             ->where('patient_id', $patientId)
             ->orderBy('payment_date', 'desc')
             ->get()
@@ -47,6 +48,10 @@ class PaymentsController extends Controller
                     'description' => 'Payment for invoice ' . ($payment->invoice->invoice_number ?? $payment->invoice_id),
                     'reference_number' => $payment->transaction_reference ?? $payment->payment_number,
                     'service_type' => $payment->items->first()->item_type ?? 'general',
+                    // Insurance details (null for non-insurance payments)
+                    'insurance_provider_id' => $payment->insurance_provider_id,
+                    'insurance_provider_name' => $payment->insurance_provider_name,
+                    'policy_number' => $payment->policy_number,
                     'items' => $payment->items->map(function ($item) {
                         return [
                             'name' => $item->item_name ?? 'Unknown',
@@ -63,7 +68,7 @@ class PaymentsController extends Controller
         // Get payment methods (you'll need to create this table or adjust based on your schema)
         $paymentMethods = $this->getPatientPaymentMethods($patientId);
 
-        // Get insurance providers (if you have this table)
+        // Get insurance providers
         $insuranceProviders = $this->getInsuranceProviders();
 
         return Inertia::render('patients/payments', [
@@ -81,21 +86,18 @@ class PaymentsController extends Controller
      */
     private function getPatientPaymentMethods($patientId)
     {
-        // If you have a payment_methods table, query it here
-        // For now, return an empty array or sample data
         return [];
     }
 
     /**
-     * Get insurance providers
-     * You'll need to create an insurance_providers table or adjust based on your schema
+     * Get insurance providers (id + name, used by the payment modal dropdown)
      */
     private function getInsuranceProviders()
     {
-       return InsuranceProvider::query()
-        ->select('id', 'name')
-        ->orderBy('name')
-        ->get();
+        return InsuranceProvider::query()
+            ->select('id', 'name')
+            ->orderBy('name')
+            ->get();
     }
 
     /**
@@ -103,7 +105,9 @@ class PaymentsController extends Controller
      */
     public function process(Request $request)
     {
-        $request->validate([
+        $providerTable = (new InsuranceProvider)->getTable();
+
+        $validated = $request->validate([
             'invoice_id' => 'required|exists:invoices,id',
             'patient_id' => 'required|exists:users,id',
             'amount' => 'required|numeric|min:0.01',
@@ -123,35 +127,51 @@ class PaymentsController extends Controller
             'provider' => 'nullable|string|max:255',
             'reference' => 'nullable|string|max:255',
             // Insurance fields
-            'insurance_provider' => 'nullable|string|max:255',
-            'policy_number' => 'nullable|string|max:255',
+            'insurance_provider' => [
+                'nullable',
+                'required_if:payment_method,insurance',
+                Rule::exists($providerTable, 'id'),
+            ],
+            'insurance_provider_name' => 'nullable|string|max:255', // ignored: resolved server-side
+            'policy_number' => 'nullable|required_if:payment_method,insurance|string|max:255',
             'authorization_code' => 'nullable|string|max:255',
             'claim_notes' => 'nullable|string|max:1000',
             // Bank Transfer fields
             'bank_name' => 'nullable|string|max:255',
             'account_name' => 'nullable|string|max:255',
             'notes' => 'nullable|string|max:1000',
-        ]); 
+        ]);
 
-        Log::info('ínsurnace', $request->all());
+        // Never log the raw request: it can contain card number / CVV.
+        Log::info('Payment request received', [
+            'user_id' => auth()->id(),
+            'invoice_id' => $request->invoice_id,
+            'patient_id' => $request->patient_id,
+            'payment_method' => $request->payment_method,
+            'amount' => $request->amount,
+            'insurance_provider_id' => $request->insurance_provider_id,
+        ]);
 
         try {
             DB::beginTransaction();
 
-            // Find the invoice
+            // Find the invoice and patient
             $invoice = Invoice::findOrFail($request->invoice_id);
             $patient = User::findOrFail($request->patient_id);
 
+            // Resolve the insurance provider on the server (trust the id, not the client's name)
+            $insuranceProvider = null;
+            if ($request->payment_method === 'insurance') {
+                $insuranceProvider = InsuranceProvider::findOrFail($request->insurance_provider_id);
+            }
+
             // Calculate amounts
-            $amount = $request->amount;
+            $amount = (float) $request->amount;
             $newPaidAmount = ($invoice->paid_amount ?? 0) + $amount;
             $newDueAmount = max(0, $invoice->total - $newPaidAmount);
 
             // Determine status
-            $status = 'partial';
-            if ($newDueAmount <= 0) {
-                $status = 'paid';
-            }
+            $status = $newDueAmount <= 0 ? 'paid' : 'partial';
 
             // Generate payment number
             $paymentNumber = $this->generatePaymentNumber();
@@ -175,6 +195,25 @@ class PaymentsController extends Controller
                 'notes' => $request->notes,
                 'receipt_number' => 'RCP-' . date('Ymd') . '-' . str_pad(random_int(1, 9999), 4, '0', STR_PAD_LEFT),
                 'received_by' => $request->received_by,
+
+                // Insurance details
+                'insurance_provider_id' => $insuranceProvider?->id,
+                'insurance_provider_name' => $insuranceProvider?->name,
+                'policy_number' => $request->payment_method === 'insurance' ? $request->policy_number : null,
+                'authorization_code' => $request->payment_method === 'insurance' ? $request->authorization_code : null,
+                'claim_notes' => $request->payment_method === 'insurance' ? $request->claim_notes : null,
+            ]);
+
+            Log::info('Payment saved', [
+                'payment_id' => $payment->id,
+                'payment_number' => $payment->payment_number,
+                'invoice_id' => $invoice->id,
+                'payment_method' => $payment->payment_method,
+                'insurance_provider_id' => $payment->insurance_provider_id,
+                'insurance_provider_name' => $payment->insurance_provider_name,
+                'policy_number_last4' => $payment->policy_number
+                    ? substr((string) $payment->policy_number, -4)
+                    : null,
             ]);
 
             // Create payment items from invoice items
@@ -185,7 +224,9 @@ class PaymentsController extends Controller
                     $itemTotal = $item['total'] ?? 0;
                     $itemPrice = $item['price'] ?? 0;
                     $itemQuantity = $item['quantity'] ?? 1;
-                    $proportionalAmount = ($itemTotal / $invoice->total) * $amount;
+                    $proportionalAmount = $invoice->total > 0
+                        ? ($itemTotal / $invoice->total) * $amount
+                        : 0;
 
                     PaymentItem::create([
                         'patient_id' => $request->patient_id,
@@ -236,6 +277,13 @@ class PaymentsController extends Controller
 
             DB::commit();
 
+            Log::info('Payment processed', [
+                'payment_id' => $payment->id,
+                'invoice_id' => $invoice->id,
+                'invoice_status' => $status,
+                'new_due_amount' => $newDueAmount,
+            ]);
+
             // Return success response with receipt data
             return response()->json([
                 'success' => true,
@@ -250,16 +298,26 @@ class PaymentsController extends Controller
                         'hospital_address' => '21/22 Parirenyatwa Road, Moth Area, Chipata, Zambia',
                         'hospital_phone' => '+260 977 679 800',
                         'generated_at' => now()->format('Y-m-d H:i:s'),
-                    ]
-                ]
+                    ],
+                ],
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
-            Log::error('Payment processing failed: ' . $e->getMessage() . "\n" . $e->getTraceAsString());
+
+            Log::error('Payment processing failed', [
+                'invoice_id' => $request->invoice_id,
+                'patient_id' => $request->patient_id,
+                'payment_method' => $request->payment_method,
+                'error' => $e->getMessage(),
+                'file' => $e->getFile() . ':' . $e->getLine(),
+                'trace' => $e->getTraceAsString(),
+            ]);
 
             return response()->json([
                 'success' => false,
-                'message' => 'Payment processing failed: ' . $e->getMessage(),
+                'message' => config('app.debug')
+                    ? 'Payment processing failed: ' . $e->getMessage()
+                    : 'Payment processing failed. Please try again.',
             ], 500);
         }
     }
@@ -316,7 +374,7 @@ class PaymentsController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => $payment
+            'data' => $payment,
         ]);
     }
 
@@ -346,6 +404,7 @@ class PaymentsController extends Controller
                     'id' => $payment->id,
                     'amount' => $payment->paid_amount,
                     'payment_method' => $payment->payment_method,
+                    'insurance_provider_name' => $payment->insurance_provider_name,
                     'payment_date' => $payment->payment_date,
                     'invoice_number' => $payment->invoice->invoice_number ?? 'N/A',
                 ];
@@ -363,8 +422,8 @@ class PaymentsController extends Controller
                 'total_paid' => $totalPaid,
                 'payments_by_method' => $paymentsByMethod,
                 'recent_payments' => $recentPayments,
-                'items_purchased' => $itemsPurchased
-            ]
+                'items_purchased' => $itemsPurchased,
+            ],
         ]);
     }
 
@@ -387,8 +446,8 @@ class PaymentsController extends Controller
                     'hospital_address' => '21/22 Parirenyatwa Road, Moth Area, Chipata, Zambia',
                     'hospital_phone' => '+260 977 679 800',
                     'generated_at' => now()->format('Y-m-d H:i:s'),
-                ]
-            ]
+                ],
+            ],
         ]);
     }
 }
