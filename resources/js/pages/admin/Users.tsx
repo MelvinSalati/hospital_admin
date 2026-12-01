@@ -1736,30 +1736,30 @@ function PermissionsDrawer({
         let cancelled = false;
 
         const load = async () => {
-            setLoading(true);
-            setGranted([]);
-            setOriginal([]);
-            try {
-                // TODO: adjust endpoint
-                const res = await Http.get(
-                    `/admin/users/${user.id}/permissions`,
-                    { params: { user_id: user.id } },
-                );
-                const list = normalizeGranted(
-                    res.data?.permissions ?? res.data?.granted,
-                ).filter((k) => ALL_PERMISSION_KEYS.includes(k));
-                if (!cancelled) {
-                    setGranted(list);
-                    setOriginal(list);
-                }
-            } catch (error) {
-                if (!cancelled)
-                    toast.error(
-                        getErrorMessage(error, 'Failed to load permissions'),
-                    );
-            } finally {
-                if (!cancelled) setLoading(false);
-            }
+            // setLoading(true);
+            // setGranted([]);
+            // setOriginal([]);
+            // try {
+            //     // TODO: adjust endpoint
+            //     const res = await Http.get(
+            //         `/admin/users/${user.id}/permissions`,
+            //         { params: { user_id: user.id } },
+            //     );
+            //     const list = normalizeGranted(
+            //         res.data?.permissions ?? res.data?.granted,
+            //     ).filter((k) => ALL_PERMISSION_KEYS.includes(k));
+            //     if (!cancelled) {
+            //         setGranted(list);
+            //         setOriginal(list);
+            //     }
+            // } catch (error) {
+            //     if (!cancelled)
+            //         // toast.error(
+            //         //     getErrorMessage(error, 'Failed to load permissions'),
+            //         // );
+            // } finally {
+            //     if (!cancelled) setLoading(false);
+            // }
         };
 
         load();

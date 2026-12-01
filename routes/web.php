@@ -1,4 +1,3 @@
-
 <?php
 
 use App\Http\Controllers\Administrations\AdminController;
@@ -79,6 +78,10 @@ Route::inertia('/', 'welcome', [
 |
 | No department IDs or roles are hardcoded here.
 |
+| Administrators are not tied to a department. They are redirected to the
+| admin dashboard before any department is looked up, so no department ID
+| is ever attached to their URL.
+|
 */
 
 
@@ -90,6 +93,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
         $user = auth()->user();
 
         try {
+            // Administrators: no department ID is read or attached.
+            $roles = $user->profile?->roles ?? [];
+
+            if (is_string($roles)) {
+                $roles = json_decode($roles, true) ?: [];
+            }
+
+            if (in_array('admin', (array) $roles, true)) {
+                return redirect('/admin/dashboard');
+            }
+
             $profile = DB::table('user_profiles')
                 ->where('user_id', $user->id)
                 ->first();
@@ -666,20 +680,38 @@ Route::middleware(['auth', 'verified'])
 |--------------------------------------------------------------------------
 |
 | The department ID is taken from the authenticated user's profile.
+| Administrators are not tied to a department, so no department ID is
+| read for them and no department filter is applied.
 |
 */
 
 Route::get('/api/imaging/recent-notifications', function () {
 
-    $departmentId = DB::table('user_profiles')
-        ->where('user_id', auth()->id())
-        ->value('department_id');
+    $user = auth()->user();
 
-    if (!$departmentId) {
-        return response()->json([]);
+    $roles = $user->profile?->roles ?? [];
+
+    if (is_string($roles)) {
+        $roles = json_decode($roles, true) ?: [];
     }
 
-    return ImagingOrder::where('department_id', $departmentId)
+    $isAdmin = in_array('admin', (array) $roles, true);
+
+    $query = ImagingOrder::query();
+
+    if (!$isAdmin) {
+        $departmentId = DB::table('user_profiles')
+            ->where('user_id', $user->id)
+            ->value('department_id');
+
+        if (!$departmentId) {
+            return response()->json([]);
+        }
+
+        $query->where('department_id', $departmentId);
+    }
+
+    return $query
         ->where('created_at', '>=', now()->subMinutes(1))
         ->latest()
         ->limit(5)
